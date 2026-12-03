@@ -43,8 +43,6 @@ pub struct CompiledRule {
     user: Option<cel::IdedExpr>,
     pub action: Decision,
     message: Option<Vec<Part>>,
-    /// A project rule, which applies only on this machine.
-    local_only: bool,
     /// The *Channel*s it counts on.
     via: Vec<Via>,
     /// The indices of the stricter rules it exempts.
@@ -139,24 +137,22 @@ struct Exempted {
 
 // --- Public API ---
 
-/// Compiles rules, each paired with whether it comes from the project:
-/// checks what each reads against the grammars, and resolves the ids that
-/// each exempts across all sources.
+/// Compiles rules: checks what each reads against the grammars, and resolves
+/// the ids that each exempts across all sources.
 pub fn compile(
-    configs: &[(RuleConfig, bool)], default: Decision, grammars: &Grammars,
+    configs: &[RuleConfig], default: Decision, grammars: &Grammars,
 ) -> Result<RuleSet, String> {
     let mut rules: Vec<CompiledRule> = configs
         .iter()
-        .map(|(config, is_project)| {
-            compile::rule(config, *is_project, grammars)
-                .map_err(|e| format!("rule `{}`: {e}", config.id))
+        .map(|config| {
+            compile::rule(config, grammars).map_err(|e| format!("rule `{}`: {e}", config.id))
         })
         .collect::<Result<_, _>>()?;
     let ids = compile::ids(&rules)?;
     let exempts = configs
         .iter()
         .enumerate()
-        .map(|(i, (config, _))| {
+        .map(|(i, config)| {
             config
                 .exempts
                 .iter()
@@ -454,12 +450,10 @@ fn text(path: &TriVal) -> Option<&str> {
 }
 
 /// Rules are strict by default: an ask or deny rule without `host` matches
-/// every host, an allow rule without it only this machine. A project rule
-/// applies only on this machine; a host that cannot be known matches Unknown.
+/// every host, an allow rule without it only this machine. A host that
+/// cannot be known matches Unknown.
 fn host_match(rule: &CompiledRule, facts: &Facts, env: &Env) -> TriBool {
     match (&facts.host, &rule.host) {
-        (Host::There(_), _) if rule.local_only => TriBool::False,
-        (Host::Unknown, _) if rule.local_only => TriBool::Unknown,
         (_, None) if rule.action != Decision::Allow => TriBool::True,
         (Host::Unknown, _) => TriBool::Unknown,
         (host, None) => TriBool::of(matches!(host, Host::Here)),

@@ -196,14 +196,14 @@ impl Harness {
         if let Some(delay) = send_delay {
             env.push(("TMUX_MCP_SEND_DELAY_MS", delay.as_millis().to_string()));
         }
-        let session = Session::start(&env, version).await;
+        let session = Session::start(&env, version, dir.path()).await;
         Harness { session, env, socket, dir, tmp }
     }
 
     /// A second MCP server on the same daemon, as a second Claude Code session
     /// in the same window would be.
     pub async fn another_session(&self) -> Session {
-        Session::start(&self.env, None).await
+        Session::start(&self.env, None, self.dir()).await
     }
 
     /// A pane beside the harness's own, started in `dir()`. Returns once its
@@ -359,10 +359,20 @@ impl Harness {
         self.hook(shell, command).0
     }
 
+    /// `decision`, from a Claude Code session running in `project`.
+    pub fn decision_in(&self, project: &Path, shell: &Shell, command: &str) -> Decision {
+        self.hook_in(project, shell, command).0
+    }
+
     /// The hook's decision and its reason, which a deny shows to Claude.
     pub fn hook(&self, shell: &Shell, command: &str) -> (Decision, String) {
+        self.hook_in(self.dir(), shell, command)
+    }
+
+    fn hook_in(&self, project: &Path, shell: &Shell, command: &str) -> (Decision, String) {
         let input = json!({
             "tool_name": "mcp__tmux-mcp__command_run",
+            "cwd": project.to_str().expect("a UTF-8 project dir"),
             "tool_input": {"pane_id": shell.pane, "command": command},
         });
         self.ask_hook(&self.env, input).expect("a decision for command_run")
@@ -595,8 +605,12 @@ impl Harness {
 }
 
 impl Session {
-    async fn start(env: &[(&'static str, String)], version: Option<&str>) -> Session {
+    /// An MCP server started where Claude Code runs, in `project`.
+    async fn start(
+        env: &[(&'static str, String)], version: Option<&str>, project: &Path,
+    ) -> Session {
         let mut server = tokio::process::Command::from(tmux_mcp(env));
+        server.current_dir(project);
         if let Some(version) = version {
             server.env("TMUX_MCP_VERSION", version);
         }

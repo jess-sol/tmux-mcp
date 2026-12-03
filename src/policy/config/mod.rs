@@ -4,14 +4,17 @@
 //! Three sources, one format (`format`):
 //! - Built-in: compiled into binary via include_str!
 //! - Home: ~/.claude/tmux-mcp.toml
-//! - Project: `<project root>/.claude/tmux-mcp.toml`, found from the pane's directory
+//! - Project: `<project root>/.claude/tmux-mcp.toml`, found from the directory Claude Code runs in
+//!
+//! The project's source counts as the user's does, on every host.
 
 mod format;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::SystemTime;
 
 use super::Decision;
@@ -27,34 +30,33 @@ pub use format::{
 /// The policy compiled from one snapshot of its sources.
 pub struct CompiledPolicy {
     pub rules: RuleSet,
-    /// The grammars of every source, for commands on this machine.
     pub grammars: Grammars,
-    /// The grammars without the project's, for commands on another host.
-    pub remote_grammars: Grammars,
-    /// Unresolved: they resolve against the project root, else the pane's directory.
+    /// Unresolved: they resolve against the project root.
     pub project_dirs: Vec<String>,
-    /// The directory that holds the project's `.claude/tmux-mcp.toml`.
+    /// The directory that holds the project's `.claude/tmux-mcp.toml`, else
+    /// the directory Claude Code runs in.
     pub project_root: Option<PathBuf>,
     /// Why a source did not load. While it is set, every command is denied.
     pub broken: Option<String>,
 }
 
-/// Thread-safe policy engine that holds the compiled policy and reloads it
-/// when a source file changes.
+/// The policy of one directory Claude Code runs in: compiled from its
+/// sources, and reloaded when one changes.
 pub struct PolicyEngine {
     compiled: RwLock<CompiledPolicy>,
+    /// The directory Claude Code runs in, which the project is found from.
+    project_cwd: Option<String>,
     home_path: PathBuf,
     home_stamp: RwLock<Option<Stamp>>,
     project_stamp: RwLock<Option<Stamp>>,
 }
 
-/// One loaded source; a project source applies only on this machine.
-struct Source {
-    config: PolicyConfig,
-    is_project: bool,
-}
+/// The policy of each directory a Claude Code session runs in, loaded on its
+/// first decision: sessions in different projects share one daemon.
+#[derive(Default)]
+pub struct Policies(Mutex<HashMap<Option<String>, Arc<PolicyEngine>>>);
 
-type Compiled = (RuleSet, Grammars, Grammars, Vec<String>);
+type Compiled = (RuleSet, Grammars, Vec<String>);
 
 /// A policy file as last loaded: the file its path resolves to, and that
 /// file's mtime. A relinked symlink resolves elsewhere even when the new file
@@ -75,6 +77,7 @@ impl PolicyEngine {
 
         Self {
             compiled: RwLock::new(compiled),
+            project_cwd: project_cwd.map(String::from),
             home_path,
             home_stamp: RwLock::new(home_stamp),
             project_stamp: RwLock::new(project_stamp),
@@ -87,33 +90,33 @@ impl PolicyEngine {
     }
 
     /// Check if config files have changed and reload if needed.
-    pub fn check_reload(&self, project_cwd: Option<&str>) {
-        let mut changed = false;
-
+    pub fn check_reload(&self) {
+        let project_cwd = self.project_cwd.as_deref();
         let current_home_stamp = file_stamp(&self.home_path);
-        if current_home_stamp != *self.home_stamp.read().unwrap() {
-            changed = true;
-        }
-
-        let project = project_cwd.map(|cwd| project_config_path(cwd).and_then(|p| file_stamp(&p)));
-        if let Some(current) = &project
-            && *self.project_stamp.read().unwrap() != *current
+        let current_project_stamp =
+            project_cwd.and_then(project_config_path).and_then(|p| file_stamp(&p));
+        if current_home_stamp == *self.home_stamp.read().unwrap()
+            && current_project_stamp == *self.project_stamp.read().unwrap()
         {
-            changed = true;
-        }
-
-        if !changed {
             return;
         }
 
         tracing::info!("Policy config changed, reloading...");
-        let new = compile_config(project_cwd);
-        *self.compiled.write().unwrap() = new;
+        *self.compiled.write().unwrap() = compile_config(project_cwd);
         *self.home_stamp.write().unwrap() = current_home_stamp;
-        if let Some(current) = project {
-            *self.project_stamp.write().unwrap() = current;
-        }
+        *self.project_stamp.write().unwrap() = current_project_stamp;
         tracing::info!("Policy config reloaded");
+    }
+}
+
+impl Policies {
+    /// The policy of a Claude Code session running in `project_cwd`.
+    pub fn of(&self, project_cwd: Option<&str>) -> Arc<PolicyEngine> {
+        let mut engines = self.0.lock().unwrap();
+        let engine = engines
+            .entry(project_cwd.map(String::from))
+            .or_insert_with(|| Arc::new(PolicyEngine::new(project_cwd)));
+        Arc::clone(engine)
     }
 }
 
@@ -145,22 +148,17 @@ pub(crate) fn builtin_grammars() -> Grammars {
 // --- Compiling ---
 
 fn compile_config(project_cwd: Option<&str>) -> CompiledPolicy {
-    let project_root = project_cwd.and_then(project_root);
-    match load_sources(project_root.as_deref()).and_then(|sources| compile_sources(&sources)) {
-        Ok((rules, grammars, remote_grammars, project_dirs)) => CompiledPolicy {
-            rules,
-            grammars,
-            remote_grammars,
-            project_dirs,
-            project_root,
-            broken: None,
-        },
+    let file_root = project_cwd.and_then(project_root);
+    let project_root = file_root.clone().or_else(|| project_cwd.map(PathBuf::from));
+    match load_sources(file_root.as_deref()).and_then(|sources| compile_sources(&sources)) {
+        Ok((rules, grammars, project_dirs)) => {
+            CompiledPolicy { rules, grammars, project_dirs, project_root, broken: None }
+        }
         Err(err) => {
             tracing::error!("Policy did not load: {}", err);
             CompiledPolicy {
                 rules: RuleSet { rules: Vec::new(), default: Decision::Ask },
                 grammars: Grammars::default(),
-                remote_grammars: Grammars::default(),
                 project_dirs: vec![".".into()],
                 project_root,
                 broken: Some(err),
@@ -169,49 +167,40 @@ fn compile_config(project_cwd: Option<&str>) -> CompiledPolicy {
     }
 }
 
-fn load_sources(project_root: Option<&Path>) -> Result<Vec<Source>, String> {
-    let mut sources = vec![Source {
-        config: parse_config(BUILTIN_TOML).map_err(|e| format!("built-in policy: {e}"))?,
-        is_project: false,
-    }];
+fn load_sources(project_root: Option<&Path>) -> Result<Vec<PolicyConfig>, String> {
+    let mut sources =
+        vec![parse_config(BUILTIN_TOML).map_err(|e| format!("built-in policy: {e}"))?];
     let project = project_root.map(|root| root.join(".claude").join("tmux-mcp.toml"));
-    for (path, is_project) in [(Some(home_config_path()), false), (project, true)] {
-        let Some(path) = path else { continue };
+    for path in [Some(home_config_path()), project].into_iter().flatten() {
         let Ok(content) = std::fs::read_to_string(&path) else {
             continue;
         };
-        let config = parse_config(&content).map_err(|e| format!("{}: {e}", path.display()))?;
-        sources.push(Source { config, is_project });
+        sources.push(parse_config(&content).map_err(|e| format!("{}: {e}", path.display()))?);
     }
     Ok(sources)
 }
 
-fn compile_sources(sources: &[Source]) -> Result<Compiled, String> {
-    let grammars = Grammars::compile(sources.iter().map(|s| &s.config.commands))?;
-    let remote_grammars =
-        Grammars::compile(sources.iter().filter(|s| !s.is_project).map(|s| &s.config.commands))?;
+fn compile_sources(sources: &[PolicyConfig]) -> Result<Compiled, String> {
+    let grammars = Grammars::compile(sources.iter().map(|s| &s.commands))?;
 
     let default = sources
         .iter()
         .rev()
-        .find_map(|s| s.config.default.as_deref())
+        .find_map(|s| s.default.as_deref())
         .map(parse_decision)
         .unwrap_or(Decision::Ask);
     let project_dirs = sources
         .iter()
         .rev()
-        .find_map(|s| s.config.project_dirs.clone())
+        .find_map(|s| s.project_dirs.clone())
         .unwrap_or_else(|| vec![".".to_string()]);
 
     // Order decides no result; when two matching rules share an action, the
     // reply names the first, built-in before home before project.
-    let rules: Vec<(RuleConfig, bool)> = sources
-        .iter()
-        .flat_map(|s| s.config.rules.iter().map(move |r| (r.clone(), s.is_project)))
-        .collect();
+    let rules: Vec<RuleConfig> = sources.iter().flat_map(|s| s.rules.iter().cloned()).collect();
     let rules = rules::compile(&rules, default, &grammars)?;
 
-    Ok((rules, grammars, remote_grammars, project_dirs))
+    Ok((rules, grammars, project_dirs))
 }
 
 fn parse_decision(s: &str) -> Decision {

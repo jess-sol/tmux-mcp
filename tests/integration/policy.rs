@@ -634,6 +634,17 @@ async fn a_rule_meets_only_this_machine_and_the_shells_own_user_unless_it_says_o
         id = "deploys-from-here"
         command = "deploy"
         action = "allow"
+
+        [commands.restart]
+        parser = "gnu"
+        arguments = ["service"]
+
+        [[rules]]
+        id = "restarts-web-there"
+        command = "restart"
+        host = 'host == "elsewhere"'
+        when = 'args.service == "web"'
+        action = "allow"
         "#,
     );
     h.user_policy(
@@ -666,14 +677,40 @@ async fn a_rule_meets_only_this_machine_and_the_shells_own_user_unless_it_says_o
     // The prompt reports its host with `hostname`, as a remote shell would.
     h.run(&shell, "hostname() { echo elsewhere; }").await;
 
-    // No path there is in the project; the listing rule exempts only the path rule.
+    // No path there is in the project; the listing rule exempts only the path
+    // rule. A project rule and grammar count there as a user's do.
     decides!(h, shell, {
         "deploy" => Ask,
         "cat notes" => Ask,
         "ls" => Allow,
         "LD_PRELOAD=x ls" => Ask,
         "eval true" => Deny,
+        "restart web" => Allow,
+        "restart db" => Ask,
     });
+}
+
+/// The project is where Claude Code runs: a pane that enters another project,
+/// or leaves every project, still meets the policy of Claude's.
+#[tokio::test]
+async fn the_project_is_where_claude_runs_wherever_the_pane_goes() {
+    let h = Harness::new().await;
+    let shell = h.shell().await;
+    h.project_policy("[[rules]]\nid = \"deploys\"\ncommand = \"deploy\"\naction = \"allow\"\n");
+    std::fs::create_dir_all(h.dir().join("other/.claude")).expect("another project");
+    std::fs::write(
+        h.dir().join("other/.claude/tmux-mcp.toml"),
+        "[[rules]]\nid = \"never-deploys\"\ncommand = \"deploy\"\naction = \"deny\"\n",
+    )
+    .expect("its policy");
+
+    h.run(&shell, "cd other").await;
+    decides!(h, shell, { "deploy" => Allow });
+
+    h.run(&shell, &format!("cd {}", h.tmp().display())).await;
+    decides!(h, shell, { "deploy" => Allow });
+
+    assert_eq!(h.decision_in(&h.dir().join("other"), &shell, "deploy"), Deny);
 }
 
 /// A temp path is not outside the project: `/tmp`, and `$TMPDIR` of the

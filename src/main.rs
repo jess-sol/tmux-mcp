@@ -95,7 +95,7 @@ async fn run_policy_check() -> Result<(), Box<dyn std::error::Error>> {
         check_bash(&input);
         Ok(())
     } else if tool_name.ends_with("__command_run") {
-        check_command_run(&input["tool_input"]).await
+        check_command_run(&input).await
     } else {
         Ok(())
     }
@@ -166,11 +166,12 @@ fn run_policy_eval(
     Ok(())
 }
 
-async fn check_command_run(
-    tool_input: &serde_json::Value,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let pane_id = tool_input["pane_id"].as_str().unwrap_or("");
-    let command = tool_input["command"].as_str().unwrap_or("");
+/// The daemon judges a `command_run` call by the policy of the payload's
+/// `cwd`, where Claude Code runs.
+async fn check_command_run(input: &serde_json::Value) -> Result<(), Box<dyn std::error::Error>> {
+    let pane_id = input["tool_input"]["pane_id"].as_str().unwrap_or("");
+    let command = input["tool_input"]["command"].as_str().unwrap_or("");
+    let project_cwd = input["cwd"].as_str();
 
     let session = TmuxSession::from_env()?;
     let origin_pane = std::env::var("TMUX_PANE").unwrap_or_default();
@@ -185,6 +186,7 @@ async fn check_command_run(
                     "origin_pane": origin_pane,
                     "pane_id": pane_id,
                     "command": command,
+                    "project_cwd": project_cwd,
                 }),
             )
             .await
@@ -250,7 +252,9 @@ async fn run_mcp() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!("Connecting to daemon for session {}, origin pane {}", session, origin_pane);
     let client = tmux_mcp::client::DaemonClient::connect(&session).await?;
 
-    let server = tmux_mcp::mcp::TmuxMcp::new(client, origin_pane);
+    // Claude Code starts its MCP servers where it runs.
+    let project_cwd = std::env::current_dir().ok().map(|d| d.to_string_lossy().into_owned());
+    let server = tmux_mcp::mcp::TmuxMcp::new(client, origin_pane, project_cwd);
     let service = server.serve(stdio()).await?;
     service.waiting().await?;
 

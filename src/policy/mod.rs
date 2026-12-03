@@ -22,7 +22,7 @@ mod value;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-pub use config::PolicyEngine;
+pub use config::{Policies, PolicyEngine};
 
 /// Pane context used for policy evaluation. Derives PartialEq so adding
 /// a field automatically includes it in approval drift detection.
@@ -85,7 +85,7 @@ pub fn evaluate(command: &str, ctx: &PaneContext, via: Via, engine: &PolicyEngin
     }
 
     // Check for config file changes before parsing/evaluating
-    engine.check_reload(ctx.cwd.as_deref());
+    engine.check_reload();
     let compiled = engine.compiled();
     if let Some(err) = &compiled.broken {
         return PolicyResult::of(Decision::Deny, format!("policy:load_error ({err})"));
@@ -93,12 +93,8 @@ pub fn evaluate(command: &str, ctx: &PaneContext, via: Via, engine: &PolicyEngin
 
     let start = start(ctx);
     let here = start.host == value::TriVal::String(this_host());
-    let grammars = match start.host {
-        value::TriVal::String(_) if !here => &compiled.remote_grammars,
-        _ => &compiled.grammars,
-    };
-    let env = env(ctx, &compiled, here, via);
-    let commands = match parse::parse_command(command, grammars, &start) {
+    let env = env(&compiled, here, via);
+    let commands = match parse::parse_command(command, &compiled.grammars, &start) {
         Ok(cmds) if cmds.is_empty() => {
             let (decision, reasons) = unmatched(via, &compiled.rules);
             return PolicyResult { decision, reasons };
@@ -140,9 +136,8 @@ fn start(ctx: &PaneContext) -> parse::Context {
 
 /// This machine, its project and the line's *Channel*, for the rules. The
 /// project lies on this machine, so a line that runs elsewhere has no anchor.
-fn env(ctx: &PaneContext, compiled: &config::CompiledPolicy, here: bool, via: Via) -> rules::Env {
-    let cwd = ctx.cwd.as_ref().map(PathBuf::from);
-    let anchor = if here { compiled.project_root.clone().or(cwd) } else { None };
+fn env(compiled: &config::CompiledPolicy, here: bool, via: Via) -> rules::Env {
+    let anchor = if here { compiled.project_root.clone() } else { None };
     let project_dirs = compiled
         .project_dirs
         .iter()
@@ -217,7 +212,7 @@ mod tests {
     }
 
     fn evaluate_via(command: &str, via: Via) -> PolicyResult {
-        let engine = PolicyEngine::new(None);
+        let engine = PolicyEngine::new(Some("/home/user/project"));
         let ctx = PaneContext {
             hostname: None,
             cwd: Some("/home/user/project".into()),

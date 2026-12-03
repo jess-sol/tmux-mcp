@@ -45,7 +45,7 @@ pub struct DaemonState {
     pub conn: Mutex<TmuxCommands>,
     pub registry: RwLock<PaneRegistry>,
     pub approvals: Mutex<ApprovalStore>,
-    pub policy: std::sync::Arc<crate::policy::PolicyEngine>,
+    pub policies: crate::policy::Policies,
     pub started_at: std::time::Instant,
     /// `$TMUX_MCP_SEND_DELAY_MS`: a wait before each write to a pane, so a
     /// test can change the pane between a decision and its write.
@@ -818,7 +818,9 @@ async fn handle_command_run(params: &Value, state: &Arc<DaemonState>) -> Result<
         snapshot = probe_osc133(pane_id, &pane_handle, state, &snapshot).await?;
         check_pane(pane_id, &pane_handle, &snapshot).await?;
     }
-    let approved = check_policy(state, origin_pane, pane_id, command, &snapshot).await?;
+    let project_cwd = params["project_cwd"].as_str();
+    let approved =
+        check_policy(state, origin_pane, pane_id, command, project_cwd, &snapshot).await?;
 
     let newest = snapshot.commands.first().map_or(0, |c| c.id);
     let rx = pane_handle.subscribe_state();
@@ -913,14 +915,16 @@ fn check_mode(pane_id: &str, snapshot: &PaneSnapshot) -> Result<(), RpcError> {
     Err(RpcError::internal(refusal))
 }
 
-/// Judges `command` where the snapshot says it runs. True when it runs on
-/// the person's approval, which the caller consumes once the command is sent.
+/// Judges `command` where the snapshot says it runs, by the policy of the
+/// directory Claude Code runs in. True when it runs on the person's approval,
+/// which the caller consumes once the command is sent.
 async fn check_policy(
     state: &Arc<DaemonState>, origin_pane: &str, pane_id: &str, command: &str,
-    snapshot: &PaneSnapshot,
+    project_cwd: Option<&str>, snapshot: &PaneSnapshot,
 ) -> Result<bool, RpcError> {
     let ctx = policy::PaneContext::from(snapshot);
-    let result = policy::evaluate(command, &ctx, policy::Via::Tmux, &state.policy);
+    let engine = state.policies.of(project_cwd);
+    let result = policy::evaluate(command, &ctx, policy::Via::Tmux, &engine);
     match result.decision {
         policy::Decision::Allow => Ok(false),
         policy::Decision::Deny => Err(RpcError { code: -32001, message: result.reason() }),
@@ -1204,7 +1208,8 @@ async fn handle_request_approval(
     }
 
     let ctx = policy::PaneContext::from(&*snapshot);
-    let result = policy::evaluate(command, &ctx, policy::Via::Tmux, &state.policy);
+    let engine = state.policies.of(params["project_cwd"].as_str());
+    let result = policy::evaluate(command, &ctx, policy::Via::Tmux, &engine);
 
     let ctx_json = json!({
         "hostname": ctx.hostname,

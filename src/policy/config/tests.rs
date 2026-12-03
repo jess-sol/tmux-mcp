@@ -2,24 +2,21 @@ use super::format::{ArgumentConfig, ParserConfig, ParserName, ParserSettings};
 use super::*;
 
 fn compile(toml: &str) -> Result<Compiled, String> {
-    let builtin = Source { config: parse_config(BUILTIN_TOML)?, is_project: false };
-    let project = Source { config: parse_config(toml)?, is_project: true };
-    compile_sources(&[builtin, project])
+    compile_sources(&[parse_config(BUILTIN_TOML)?, parse_config(toml)?])
 }
 
 #[test]
 fn the_builtin_policy_loads() {
     let config = parse_config(BUILTIN_TOML).unwrap();
     assert_eq!(config.default.as_deref(), Some("ask"));
-    let builtin = Source { config, is_project: false };
-    if let Err(err) = compile_sources(&[builtin]) {
+    if let Err(err) = compile_sources(&[config]) {
         panic!("the built-in policy did not load: {err}");
     }
 }
 
 #[test]
 fn a_later_source_sets_the_default_and_the_project_dirs() {
-    let (rules, _, _, dirs) =
+    let (rules, _, dirs) =
         compile("default = \"deny\"\nproject_dirs = [\".\", \"../lib\"]").unwrap();
     assert_eq!(rules.default, Decision::Deny);
     assert_eq!(dirs, vec![".", "../lib"]);
@@ -130,7 +127,7 @@ fn a_changed_policy_file_is_reloaded_on_the_next_decision() {
         .unwrap()
         .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(1))
         .unwrap();
-    engine.check_reload(Some(cwd));
+    engine.check_reload();
 
     assert_eq!(engine.compiled().rules.default, Decision::Deny);
 }
@@ -163,7 +160,7 @@ fn a_policy_file_relinked_to_a_file_of_the_same_mtime_reloads() {
     let staged = dir.path().join(".claude/tmux-mcp.toml.new");
     std::os::unix::fs::symlink(&new, &staged).unwrap();
     std::fs::rename(&staged, &link).unwrap();
-    engine.check_reload(Some(cwd));
+    engine.check_reload();
 
     assert_eq!(engine.compiled().rules.default, Decision::Deny);
 }

@@ -15,6 +15,8 @@ use crate::client::DaemonClient;
 pub struct TmuxMcp {
     client: DaemonClient,
     origin_pane: String,
+    /// Where Claude Code runs; the daemon judges commands by its policy.
+    project_cwd: Option<String>,
     offsets: Offsets,
     tool_router: ToolRouter<Self>,
 }
@@ -28,8 +30,14 @@ struct Offsets(Arc<Mutex<HashMap<String, BTreeMap<u64, u64>>>>);
 const OFFSETS_PER_PANE: usize = 100;
 
 impl TmuxMcp {
-    pub fn new(client: DaemonClient, origin_pane: String) -> Self {
-        Self { client, origin_pane, offsets: Offsets::default(), tool_router: Self::tool_router() }
+    pub fn new(client: DaemonClient, origin_pane: String, project_cwd: Option<String>) -> Self {
+        Self {
+            client,
+            origin_pane,
+            project_cwd,
+            offsets: Offsets::default(),
+            tool_router: Self::tool_router(),
+        }
     }
 }
 
@@ -470,6 +478,7 @@ impl TmuxMcp {
     ) -> Result<CallToolResult, rmcp::ErrorData> {
         let mut rpc_params = json!({
             "origin_pane": self.origin_pane,
+            "project_cwd": self.project_cwd,
             "pane_id": &params.pane_id,
             "command": params.command,
             "timeout_secs": params.timeout_secs.unwrap_or(5),

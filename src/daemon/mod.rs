@@ -58,7 +58,7 @@ pub async fn run(session: &TmuxSession) -> Result<(), Box<dyn std::error::Error 
         conn: Mutex::new(commands),
         registry: RwLock::new(registry),
         approvals: Mutex::new(crate::policy::approval::ApprovalStore::new()),
-        policy: Arc::new(crate::policy::PolicyEngine::new(None)),
+        policies: crate::policy::Policies::default(),
         started_at: std::time::Instant::now(),
         send_delay: send_delay(),
     });

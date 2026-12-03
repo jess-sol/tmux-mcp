@@ -22,9 +22,7 @@ pub(crate) struct Refs {
     pub(crate) args: BTreeSet<String>,
 }
 
-pub(super) fn rule(
-    config: &RuleConfig, is_project: bool, grammars: &Grammars,
-) -> Result<CompiledRule, String> {
+pub(super) fn rule(config: &RuleConfig, grammars: &Grammars) -> Result<CompiledRule, String> {
     if !is_id(&config.id) {
         return Err("an id is lowercase words joined by `-`".into());
     }
@@ -105,7 +103,6 @@ pub(super) fn rule(
         user,
         action,
         message,
-        local_only: is_project,
         via,
         exempts: Vec::new(),
     })

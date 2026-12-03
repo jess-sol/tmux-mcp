@@ -63,7 +63,7 @@ Placement of decisions:
 | Need | Where |
 |---|---|
 | User policy | `~/.claude/tmux-mcp.toml`; may be missing or empty |
-| Project policy | `<root>/.claude/tmux-mcp.toml`; the root is the nearest directory upward from the pane's cwd holding that file, stopping below `$HOME`. An empty file is enough to anchor the root. With no project file, "the project" is the pane's cwd itself |
+| Project policy | `<root>/.claude/tmux-mcp.toml`; the root is the nearest directory upward from the directory Claude Code runs in holding that file, stopping below `$HOME`. An empty file is enough to anchor the root. With no project file, "the project" is Claude Code's directory itself |
 | Built-in grammars and rules | `src/policy/builtin_rules.toml` in the tmux-mcp repo. Without the repo, the text is in the binary: `strings "$(command -v tmux-mcp)" \| grep -A8 'id = "rm-r"'` or `… \| grep -A20 '^\[commands.git.push\]'` |
 | Dry run | `tmux-mcp policy-eval 'cargo build' 'kill -9 1'` prints each line's decision and reasons on both channels, as a pane in the current directory on this machine would get them; `--via tmux\|bash` picks one, `--cwd DIR` another directory, `--json` one object per line and channel. It needs no daemon and stores no approval. Write the lines as a shell sees them, quoted for the command line |
 | Repo test corpus | `tests/integration/policy.rs`; run `cargo test --test integration policy` |
@@ -78,16 +78,16 @@ Placement of decisions:
 | `[commands.<name>]` | A grammar; a later source's grammar replaces the earlier one with all its levels |
 | `[[rules]]` | Rules; all sources concatenate |
 
-**Project scope:** project rules and project grammars apply only on this machine: in a pane on
-another host, project rules never match and commands parse with the built-in and user grammars
-only (Unknown on an unknown host). The project is found from the pane's current cwd at each
-evaluation, so a pane outside the project does not see it.
+**Project scope:** the project is found from the directory Claude Code runs in, never from the
+pane, so every pane a session drives meets that project's policy wherever it has gone. Project
+rules and grammars count exactly as the user file's do, on every host: a rule with
+`host = 'host == "dev1"'` in the project file matches in a pane on `dev1`. No path on another host
+is in the project.
 
-**Reload:** there is no restart; each evaluation compares the mtimes of the user file and of the project file for the
-pane's cwd and recompiles on change. If project rules seem gone right after a user-file edit,
-save the project file again. A user file that fails to load denies every command; a project file,
-every command in a pane inside that project. Both deny with `policy:load_error (<message>)` until
-the file loads.
+**Reload:** there is no restart; each evaluation compares the mtimes of the user file and of the
+project file and recompiles on change. A user file that fails to load denies every command; a
+project file, every command of a Claude Code session in that project. Both deny with
+`policy:load_error (<message>)` until the file loads.
 
 **Context:** host, user and cwd come from the shell's OSC 7 report since the last command
 started. Without it, cwd, host and user are Unknown: allows stop matching, paths are Unknown,
@@ -258,8 +258,8 @@ and the rule reads only names that every listed grammar declares. Use
 | `../tool` leaving the project root | `../tool` |
 | relative path with an unknown cwd, or on another host | Unknown |
 
-With no project file the project is the pane's cwd, so in a pane at `~` the spelling `~/bin/x` is
-`./bin/x`. A relative spelling never matches a bare-name rule. `./scripts/bench` and a `bench` on
+With no project file the project is Claude Code's directory, so for a session started in `~` the
+spelling `~/bin/x` is `./bin/x`. A relative spelling never matches a bare-name rule. `./scripts/bench` and a `bench` on
 `PATH` need separate rules. Identity is the spelling; PATH and symlinks are not resolved. A family
 of build outputs takes one rule: `when = 'glob("./target/release/*", command.name)'`.
 

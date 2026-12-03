@@ -8,8 +8,7 @@ const T: &str = "[commands.t]\nparser = \"gnu\"\narguments = [\"xs...\"]\n";
 fn ruleset(rules_toml: &str) -> RuleSet {
     let config = parse_config(&format!("{T}{rules_toml}")).unwrap();
     let grammars = Grammars::compile([&config.commands]).unwrap();
-    let rules: Vec<_> = config.rules.into_iter().map(|r| (r, false)).collect();
-    compile(&rules, Decision::Ask, &grammars).unwrap_or_else(|e| panic!("{e}"))
+    compile(&config.rules, Decision::Ask, &grammars).unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// One command's decision and its reasons, joined as a line's are.
@@ -375,15 +374,6 @@ action = "ask"
         let got = decide(&rules, &facts_with_xs(strings(xs, true)), &Env { via, ..env() });
         assert_eq!((got.decision, got.rule.as_str()), (want, reason), "{via:?} {xs:?}");
     }
-}
-
-#[test]
-fn a_project_rule_applies_only_on_this_machine() {
-    let config = parse_config("[[rules]]\nid = \"p\"\naction = \"deny\"").unwrap();
-    let rules =
-        compile(&[(config.rules[0].clone(), true)], Decision::Ask, &Grammars::default()).unwrap();
-    assert_eq!(decide(&rules, &on(Host::There("prod".into())), &env()).decision, Decision::Ask);
-    assert_eq!(decide(&rules, &on(Host::Here), &env()).decision, Decision::Deny);
 }
 
 #[test]
